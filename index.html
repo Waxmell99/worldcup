@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>世界杯胜负预测</title>
+    <style>
+        :root {
+            --bg-color: #fafbfc;
+            --card-bg: #ffffff;
+            --text-main: #333333;
+            --text-muted: #888888;
+            --border-color: #e2e8f0;
+            --hover-color: #f0f7ff;
+            --selected-bg: #e6f7ff;
+            --selected-border: #1890ff;
+            --bronze-color: #cd7f32;
+            --line-color: #cbd5e1;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background-color: var(--bg-color);
+            margin: 0;
+            padding: 52px 10px 40px;
+            display: flex;
+            justify-content: center;
+            position: relative;
+            overflow-x: auto;
+        }
+
+        #svg-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 1;
+        }
+
+        .bracket-container {
+            display: flex;
+            justify-content: center;
+            align-items: stretch;
+            gap: 25px;
+            width: 100%;
+            max-width: 1650px;
+            position: relative;
+            z-index: 2;
+        }
+
+        .column {
+            display: flex;
+            flex-direction: column;
+            justify-content: space-around;
+            gap: 10px;
+            flex: 1;
+        }
+
+        .center-column {
+            flex: 1.4;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            gap: 45px;
+        }
+
+        .center-group {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+        }
+
+        .match-card {
+            background-color: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.03);
+            width: 125px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+
+        .team-row {
+            padding: 10px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-bottom: 1px solid var(--border-color);
+            font-weight: 500;
+            font-size: 13px;
+            color: var(--text-main);
+            height: 18px;
+            line-height: 18px;
+        }
+
+        .team-row:last-child {
+            border-bottom: none;
+        }
+
+        .team-row:hover:not(.empty) {
+            background-color: var(--hover-color);
+        }
+
+        .team-row.selected {
+            background-color: var(--selected-bg);
+            border-left: 4px solid var(--selected-border);
+            padding-left: 8px;
+        }
+
+        .team-row.empty {
+            color: var(--text-muted);
+            cursor: not-allowed;
+            font-weight: normal;
+        }
+
+        .title-label {
+            text-align: center;
+            font-size: 15px;
+            font-weight: bold;
+            color: #d4af37;
+            margin-bottom: 8px;
+            letter-spacing: 1px;
+        }
+
+        .bronze-label {
+            color: var(--bronze-color);
+        }
+
+        .champion-card {
+            width: 150px;
+            text-align: center;
+            padding: 15px;
+            font-size: 18px;
+            font-weight: bold;
+            border: 2px solid #d4af37;
+            background: linear-gradient(180deg, #fff 0%, #fffbfa 100%);
+        }
+
+        .bronze-card {
+            border: 1px dashed var(--bronze-color);
+            width: 140px;
+        }
+    </style>
+</head>
+<body>
+
+<svg id="svg-canvas"></svg>
+
+<!-- 顶部工具栏 -->
+<div id="toolbar" style="position:fixed;top:0;left:0;right:0;z-index:100;
+    display:flex;align-items:center;justify-content:center;gap:12px;
+    padding:8px 16px;background:#fff;border-bottom:1px solid #e2e8f0;
+    font-size:13px;">
+  <span id="tb-status" style="color:#888;">⏳ 加载中...</span>
+  <button onclick="resetAll()" style="padding:4px 12px;cursor:pointer;">🔄 重置</button>
+  <button onclick="initData()" style="padding:4px 12px;cursor:pointer;">🔧 初始化</button>
+</div>
+
+<div class="bracket-container" id="bracket"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════
+//  配置
+// ═══════════════════════════════════════════════════════════════════
+const API_BASE = '';  // 同源部署，使用相对路径
+
+// 运行时数据 — 从后端 API 加载
+const matches = {};
+
+// 9 列树状布局（与后端 crud.py / seed.py 完全一致）
+const layoutConfig = [
+    ['m1',  'm2',  'm3',  'm4',  'm5',  'm6',  'm7',  'm8'],   // 0: 左 32 强
+    ['m17', 'm18', 'm19', 'm20'],                                // 1: 左 16 强
+    ['m25', 'm26'],                                               // 2: 左 8 强
+    ['m29'],                                                      // 3: 左半决赛
+    ['champion', 'm31', 'm_bronze'],                              // 4: 中心列
+    ['m30'],                                                      // 5: 右半决赛
+    ['m27', 'm28'],                                               // 6: 右 8 强
+    ['m21', 'm22', 'm23', 'm24'],                                 // 7: 右 16 强
+    ['m9',  'm10', 'm11', 'm12', 'm13', 'm14', 'm15', 'm16'],    // 8: 右 32 强
+];
+
+// ═══════════════════════════════════════════════════════════════════
+//  工具函数
+// ═══════════════════════════════════════════════════════════════════
+let _loading = false;
+
+function setStatus(text, isError) {
+    const el = document.getElementById('tb-status');
+    if (el) {
+        el.textContent = text;
+        el.style.color = isError ? '#e53e3e' : '#888';
+    }
+}
+
+// 将后端 snake_case 格式映射为前端 camelCase
+function toFrontend(m) {
+    return {
+        stage:      m.stage,
+        t1:         m.t1,
+        t2:         m.t2,
+        winner:     m.winner,
+        next:       m.next_id,
+        nextSlot:   m.next_slot,
+        loserNext:  m.loser_next_id,
+        loserSlot:  m.loser_slot,
+    };
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  API 调用
+// ═══════════════════════════════════════════════════════════════════
+
+async function fetchMatches() {
+    if (_loading) return;
+    _loading = true;
+    setStatus('⏳ 加载中...');
+    try {
+        const resp = await fetch(`${API_BASE}/api/matches`);
+        const json = await resp.json();
+        if (json.code !== 200) throw new Error(json.message);
+        // 清空并重新填充 matches 对象
+        for (let k in matches) delete matches[k];
+        json.data.forEach(m => { matches[m.id] = toFrontend(m); });
+        setStatus('✅ 就绪');
+        render();
+    } catch (e) {
+        setStatus('❌ 连接失败 — 请确认后端已启动 (localhost:8000)', true);
+        console.error(e);
+    } finally {
+        _loading = false;
+    }
+}
+
+async function selectWinner(matchId, selectedTeam) {
+    if (_loading) return;
+    if (!selectedTeam || selectedTeam === 'null' || selectedTeam === 'undefined') return;
+
+    const match = matches[matchId];
+    if (!match || match.winner === selectedTeam) return;
+
+    _loading = true;
+    setStatus('⏳ 更新中...');
+    try {
+        const resp = await fetch(`${API_BASE}/api/matches/${matchId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ winner: selectedTeam }),
+        });
+        const json = await resp.json();
+        if (json.code !== 200) {
+            alert(json.message);
+            setStatus('⚠️ ' + json.message, true);
+            _loading = false;
+            return;
+        }
+        // 级联已在后端完成，重新拉取全量数据
+        await fetchMatches();
+    } catch (e) {
+        setStatus('❌ 请求失败: ' + e.message, true);
+        _loading = false;
+    }
+}
+
+async function resetAll() {
+    if (_loading) return;
+    _loading = true;
+    setStatus('⏳ 重置中...');
+    try {
+        const resp = await fetch(`${API_BASE}/api/reset`, { method: 'POST' });
+        const json = await resp.json();
+        if (json.code !== 200) throw new Error(json.message);
+        await fetchMatches();
+        setStatus('✅ 已重置');
+    } catch (e) {
+        setStatus('❌ 重置失败: ' + e.message, true);
+        _loading = false;
+    }
+}
+
+async function initData() {
+    if (_loading) return;
+    if (!confirm('初始化将重建种子数据。\n\n确定继续？')) return;
+    _loading = true;
+    setStatus('⏳ 初始化中...');
+    try {
+        const resp = await fetch(`${API_BASE}/api/init`);
+        const json = await resp.json();
+        if (json.code !== 200) throw new Error(json.message);
+        await fetchMatches();
+        setStatus('✅ 已初始化');
+    } catch (e) {
+        setStatus('❌ 初始化失败: ' + e.message, true);
+        _loading = false;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  渲染引擎
+// ═══════════════════════════════════════════════════════════════════
+
+function render() {
+    const container = document.getElementById('bracket');
+    container.innerHTML = '';
+
+    layoutConfig.forEach((colMatchIds, colIndex) => {
+        const colDiv = document.createElement('div');
+        colDiv.className = `column ${colIndex === 4 ? 'center-column' : ''}`;
+
+        colMatchIds.forEach(matchId => {
+            const match = matches[matchId];
+
+            // ── 冠军展示 ──
+            if (matchId === 'champion') {
+                colDiv.innerHTML += `
+                    <div class="center-group" id="card-champion">
+                        <div class="title-label">🏆 CHAMPION</div>
+                        <div class="match-card champion-card">
+                            ${match && match.t1 || '<span style="color:#bbb">TBD</span>'}
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            // ── 季军赛 ──
+            if (matchId === 'm_bronze') {
+                const t1 = match ? (match.t1 || 'TBD') : 'TBD';
+                const t2 = match ? (match.t2 || 'TBD') : 'TBD';
+                const t1Class = match && match.t1 && match.winner === match.t1 ? 'selected' : (!match || !match.t1 ? 'empty' : '');
+                const t2Class = match && match.t2 && match.winner === match.t2 ? 'selected' : (!match || !match.t2 ? 'empty' : '');
+                colDiv.innerHTML += `
+                    <div class="center-group" id="card-m_bronze">
+                        <div class="title-label bronze-label">🥉 BRONZE-FINAL</div>
+                        <div class="match-card bronze-card">
+                            <div class="team-row ${t1Class}" onclick="selectWinner('m_bronze','${match?match.t1:''}')">${t1}</div>
+                            <div class="team-row ${t2Class}" onclick="selectWinner('m_bronze','${match?match.t2:''}')">${t2}</div>
+                        </div>
+                    </div>
+                `;
+                return;
+            }
+
+            // ── 决赛标签 ──
+            if (matchId === 'm31') {
+                colDiv.innerHTML += `<div class="title-label" style="color:#1890ff;margin-bottom:-35px;z-index:10;">⚽ FINAL</div>`;
+            }
+
+            // ── 标准比赛卡 ──
+            const t1 = match ? (match.t1 || 'TBD') : 'TBD';
+            const t2 = match ? (match.t2 || 'TBD') : 'TBD';
+            const t1Class = match && match.t1 && match.winner === match.t1 ? 'selected' : (!match || !match.t1 ? 'empty' : '');
+            const t2Class = match && match.t2 && match.winner === match.t2 ? 'selected' : (!match || !match.t2 ? 'empty' : '');
+
+            colDiv.innerHTML += `
+                <div class="match-card" id="card-${matchId}">
+                    <div class="team-row ${t1Class}" onclick="selectWinner('${matchId}','${match?match.t1:''}')">${t1}</div>
+                    <div class="team-row ${t2Class}" onclick="selectWinner('${matchId}','${match?match.t2:''}')">${t2}</div>
+                </div>
+            `;
+        });
+
+        container.appendChild(colDiv);
+    });
+
+    setTimeout(drawLines, 50);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  SVG 连线引擎
+// ═══════════════════════════════════════════════════════════════════
+
+function drawLines() {
+    const svg = document.getElementById('svg-canvas');
+    svg.innerHTML = '';
+    svg.style.height = document.documentElement.scrollHeight + 'px';
+
+    const svgRect = svg.getBoundingClientRect();
+
+    for (let matchId in matches) {
+        const match = matches[matchId];
+        if (!match.next) continue;
+
+        const currentEl = document.getElementById(`card-${matchId}`);
+        const nextEl = document.getElementById(`card-${match.next}`);
+        if (!currentEl || !nextEl) continue;
+
+        const curRect = currentEl.getBoundingClientRect();
+        const nextRect = nextEl.getBoundingClientRect();
+
+        const curX = curRect.left - svgRect.left;
+        const curY = curRect.top - svgRect.top;
+        const nextX = nextRect.left - svgRect.left;
+        const nextY = nextRect.top - svgRect.top;
+
+        let startX, startY, endX, endY;
+
+        let currentCol = 0;
+        layoutConfig.forEach((ids, idx) => { if (ids.includes(matchId)) currentCol = idx; });
+
+        if (currentCol < 4) {
+            startX = curX + curRect.width;
+            startY = curY + curRect.height / 2;
+            endX = nextX;
+            endY = nextY + (match.nextSlot === 't1' ? nextRect.height * 0.25 : nextRect.height * 0.75);
+        } else if (currentCol > 4) {
+            startX = curX;
+            startY = curY + curRect.height / 2;
+            endX = nextX + nextRect.width;
+            endY = nextY + (match.nextSlot === 't1' ? nextRect.height * 0.25 : nextRect.height * 0.75);
+        } else {
+            if (matchId === 'm31') {
+                startX = curX + curRect.width / 2;
+                startY = curY;
+                endX = nextX + nextRect.width / 2;
+                endY = nextY + nextRect.height;
+                drawDirectLine(startX, startY, endX, endY, svg);
+            }
+            continue;
+        }
+
+        const midX = startX + (endX - startX) * 0.5;
+        const pathString = `M ${startX} ${startY} H ${midX} V ${endY} H ${endX}`;
+
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", pathString);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", "var(--line-color)");
+        path.setAttribute("stroke-width", "2");
+        svg.appendChild(path);
+    }
+}
+
+function drawDirectLine(x1, y1, x2, y2, svg) {
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x1);
+    line.setAttribute("y1", y1);
+    line.setAttribute("x2", x2);
+    line.setAttribute("y2", y2);
+    line.setAttribute("stroke", "var(--line-color)");
+    line.setAttribute("stroke-width", "2");
+    svg.appendChild(line);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+//  启动
+// ═══════════════════════════════════════════════════════════════════
+window.addEventListener('resize', drawLines);
+fetchMatches();
+</script>
+
+</body>
+</html>
